@@ -385,9 +385,15 @@ def export_to_html(
 
     rows_html: list[str] = []
     for j in jobs:
-        loc_display = (
-            f"{j['suburbs']} ({j['districts']})" if j["suburbs"] else j["districts"]
-        )
+        suburbs = (j.get("suburbs") or "").strip()
+        dist_list = [d.strip() for d in (j.get("districts") or "").split(",") if d.strip()]
+        if suburbs:
+            missing_dists = [d for d in dist_list if d.lower() not in suburbs.lower()]
+            loc_display = (
+                f"{suburbs} ({', '.join(missing_dists)})" if missing_dists else suburbs
+            )
+        else:
+            loc_display = ", ".join(dist_list)
         search_blob = " ".join(
             [
                 j["vacancyId"],
@@ -403,13 +409,13 @@ def export_to_html(
             f'        <tr data-districts="{esc(j["districts"])}" '
             f'data-hours="{esc(j["hours"])}" '
             f'data-search="{esc(search_blob)}">\n'
-            f'          <td>{esc(j["vacancyId"])}</td>\n'
-            f'          <td><a class="job-link" href="{esc(j["url"])}" target="_blank" rel="noopener">{esc(j["title"])}</a></td>\n'
-            f'          <td>{esc(loc_display)}</td>\n'
-            f'          <td>{esc(j["category"])}</td>\n'
-            f'          <td><span class="badge">{esc(j["contractType"])}</span> {esc(j["hours"])}</td>\n'
-            f'          <td>{esc(j["pay"])}</td>\n'
-            f'          <td>{esc(j["startDate"])}</td>\n'
+            f'          <td data-label="Job ID">{esc(j["vacancyId"])}</td>\n'
+            f'          <td data-label="Title"><a class="job-link" href="{esc(j["url"])}" target="_blank" rel="noopener">{esc(j["title"])}</a></td>\n'
+            f'          <td data-label="District / Suburb">{esc(loc_display)}</td>\n'
+            f'          <td data-label="Category">{esc(j["category"])}</td>\n'
+            f'          <td data-label="Type / Hours"><span class="badge">{esc(j["contractType"])}</span> {esc(j["hours"])}</td>\n'
+            f'          <td data-label="Pay">{esc(j["pay"])}</td>\n'
+            f'          <td data-label="Start Date">{esc(j["startDate"])}</td>\n'
             f"        </tr>"
         )
 
@@ -500,6 +506,9 @@ def export_to_html(
       position: sticky;
       top: 0;
     }}
+    th:first-child, td:first-child, th:last-child, td:last-child {{
+      white-space: nowrap;
+    }}
     tr:hover td {{ background: #f8fafc; }}
     a.job-link {{ color: #0563c1; text-decoration: none; font-weight: 600; }}
     a.job-link:hover {{ text-decoration: underline; }}
@@ -513,6 +522,44 @@ def export_to_html(
       font-weight: 500;
     }}
     .empty {{ text-align: center; padding: 32px; color: var(--muted); }}
+    @media (max-width: 720px) {{
+      body {{ padding: 14px; }}
+      h1 {{ font-size: 1.3rem; }}
+      .controls {{ flex-direction: column; gap: 8px; }}
+      .controls input, .controls select {{ min-width: 0; width: 100%; }}
+      .table-wrap {{ background: transparent; border: none; overflow: visible; }}
+      table, tbody, tr, td {{ display: block; width: 100%; }}
+      thead {{ display: none; }}
+      tbody tr {{
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-bottom: 10px;
+      }}
+      tbody tr:hover td {{ background: transparent; }}
+      tbody td {{
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        padding: 5px 0;
+        border-bottom: 1px solid #f1f5f9;
+        text-align: right;
+        white-space: normal;
+      }}
+      tbody td:last-child {{ border-bottom: none; }}
+      tbody td::before {{
+        content: attr(data-label);
+        font-weight: 600;
+        font-size: 0.78rem;
+        color: var(--muted);
+        text-align: left;
+        flex-shrink: 0;
+      }}
+      tbody td.empty {{ display: block; text-align: center; padding: 24px 12px; }}
+      tbody td.empty::before {{ content: none; }}
+    }}
   </style>
 </head>
 <body>
@@ -520,13 +567,13 @@ def export_to_html(
     <header>
       <div>
         <h1>Waikato Region — Active MyMSD Jobs</h1>
-        <div class="meta" id="meta">{len(jobs)} active vacancies · Last updated: {esc(updated_str)}</div>
+        <div class="meta" id="meta"><span id="count-label">{len(jobs)} active vacancies</span> · Last updated: {esc(updated_str)}</div>
       </div>
       <a class="btn" id="download-btn" href="{esc(excel_filename)}" download="{esc(excel_filename)}" title="{esc(excel_filename)}">⬇ Download Excel (.xlsx)</a>
     </header>
 
     <div class="controls">
-      <input type="search" id="search" placeholder="Search by Job ID, title, suburb, category, or pay…" />
+      <input type="search" id="search" placeholder="Search jobs, suburbs, category, pay…" />
       <select id="district">
         <option value="">All Districts</option>
         {district_options}
@@ -553,6 +600,7 @@ def export_to_html(
         </thead>
         <tbody id="tbody">
 {tbody_content}
+          <tr id="no-results-row" style="display: none;"><td colspan="7" class="empty">No matching jobs for your current filters.</td></tr>
         </tbody>
       </table>
     </div>
@@ -560,16 +608,29 @@ def export_to_html(
 
   <script>
     const rows = Array.from(document.querySelectorAll("#tbody tr[data-search]"));
+    const countLabel = document.getElementById("count-label");
+    const noResultsRow = document.getElementById("no-results-row");
     function filterRows() {{
       const q = document.getElementById("search").value.trim().toLowerCase();
       const dist = document.getElementById("district").value;
       const hrs = document.getElementById("hours").value;
+      let shown = 0;
       rows.forEach(tr => {{
         const matchDist = !dist || tr.dataset.districts.includes(dist);
         const matchHrs = !hrs || tr.dataset.hours === hrs;
         const matchQ = !q || tr.dataset.search.includes(q);
-        tr.style.display = (matchDist && matchHrs && matchQ) ? "" : "none";
+        const visible = matchDist && matchHrs && matchQ;
+        tr.style.display = visible ? "" : "none";
+        if (visible) shown++;
       }});
+      if (countLabel) {{
+        countLabel.textContent = (shown === rows.length)
+          ? `${{rows.length}} active vacancies`
+          : `Showing ${{shown}} of ${{rows.length}} active vacancies`;
+      }}
+      if (noResultsRow) {{
+        noResultsRow.style.display = (rows.length > 0 && shown === 0) ? "" : "none";
+      }}
     }}
     ["search", "district", "hours"].forEach(id =>
       document.getElementById(id).addEventListener("input", filterRows)
